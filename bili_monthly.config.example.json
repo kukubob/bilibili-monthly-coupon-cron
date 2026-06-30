@@ -1,0 +1,8 @@
+{
+  "_comment": "Copy this file to bili_monthly.config.json and fill in your own values. Never share your real config or cookies.json.",
+  "primary_cron_id": "YOUR_PRIMARY_CRON_JOB_ID",
+  "charge_up_mid": 123456789,
+  "cookies_path": "/absolute/path/to/your/cookies.json",
+  "primary_run_hour": 0,
+  "primary_run_minute": 30
+}

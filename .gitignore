@@ -1,0 +1,10 @@
+# Real local config and login cookies - DO NOT COMMIT
+bili_monthly.config.json
+cookies.json
+*.cookie
+*.cookies
+*.log
+
+# Python cache
+__pycache__/
+*.pyc
