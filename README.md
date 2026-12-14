@@ -143,3 +143,9 @@ grep -RInE 'SESSDATA|bili_jct|DedeUserID|BiliBiliCookies|cookie|csrf|token|secre
 ```
 
 注意：脚本源码中出现 `cookie` / `csrf` 变量名是正常的；真正危险的是实际值。
+
+## Bark 通知
+
+在本机的 `bili_monthly.config.json` 增加 `bark_key`（设备密钥）。可选设置 `bark_group` 和 `bark_ttl`，默认分别为 `example` 和 600。不要提交真实配置。
+
+正式运行时，B 站明确返回未登录时提醒重新登录。充电接口返回成功且订单状态为 4，回查同一账号的券余额为 0 时发送充电成功通知。模拟运行、无操作、仅领券、接口异常或无法核实时静默。推送失败只在本地提示，不重试充电。
