@@ -14,6 +14,7 @@ CLI: bili_monthly.py [--dry-run]   (cron 触发时无 args，默认 real run)
 
 from __future__ import annotations
 import datetime
+import http.client as http_client
 import json
 import os
 import re
@@ -84,6 +85,40 @@ def http(method: str, url: str, *, cookie: str, form: dict | None = None, timeou
     return json.loads(body)
 
 
+def notify(cfg: dict, title: str, body: str) -> None:
+    key = cfg.get("bark_key")
+    if not key:
+        return
+    try:
+        path = "/".join(urllib.parse.quote(part, safe="") for part in (key, title, body))
+        query = urllib.parse.urlencode({
+            "group": cfg.get("bark_group", "example"),
+            "ttl": cfg.get("bark_ttl", 600),
+        })
+        conn = http_client.HTTPSConnection("api.day.app", timeout=10)
+        try:
+            conn.request("GET", f"/{path}?{query}")
+            response = conn.getresponse()
+            if response.status != 200 or json.load(response).get("code") != 200:
+                raise ValueError("Bark rejected notification")
+        finally:
+            conn.close()
+    except Exception:
+        # Exceptions can include the device key. Never retry the charge.
+        sys.stderr.write("[bili_monthly] Bark 推送失败\n")
+        return
+    sys.stderr.write("[bili_monthly] Bark 已接受推送\n")
+
+
+def wallet_balance(nav: dict) -> int:
+    data = nav["data"]
+    balance = data["wallet"]["coupon_balance"]
+    if (nav.get("code") != 0 or data.get("isLogin") is not True
+            or type(balance) not in (int, float) or balance < 0 or int(balance) != balance):
+        raise ValueError("无法核实券余额")
+    return int(balance)
+
+
 def schedule_expr_from_period_end(period_end_unix: int, hour: int, minute: int) -> tuple[str, str]:
     """Return (cron_expr, human_display) for the next claim day."""
     dt = datetime.datetime.fromtimestamp(period_end_unix, CST)
@@ -136,27 +171,38 @@ def main() -> None:
         emit_and_exit([f"⚠ Cookie 加载失败：{exc}"], wake=False, code=1)
         return
 
+    warnings = []
+
+    def request(method, url, *, form=None, reporting=False):
+        result = http(method, url, cookie=cookie_str, form=form)
+        if result.get("code") == -101 or (
+            url == NAV_URL and result.get("code") == 0
+            and (result.get("data") or {}).get("isLogin") is False
+        ):
+            if not dry:
+                notify(cfg, "B站 Cookie 已失效", "请重新登录后再运行大会员领券充电脚本。")
+            warnings.append("⚠ BiliBili cookie 已失效，需要重新登录")
+            if reporting:
+                return {}
+            emit_and_exit(warnings, wake=True)
+        return result
+
     # 1. 校验登录
     try:
-        nav = http("GET", NAV_URL, cookie=cookie_str)
-    except Exception as exc:
-        sys.stderr.write(f"[bili_monthly] nav request failed: {exc}\n")
-        emit_and_exit(None, wake=False)
+        nav = request("GET", NAV_URL)
+        coupon_now = wallet_balance(nav)
+        nav_data = nav["data"]
+    except Exception:
+        emit_and_exit(["无法查询登录状态或券余额"], wake=False, code=1)
         return
 
-    nav_data = nav.get("data") or {}
-    if not nav_data.get("isLogin"):
-        sys.stderr.write("[bili_monthly] not logged in\n")
-        emit_and_exit(["⚠ BiliBili cookie 已失效，需要重新登录"], wake=True, code=0)
-        return
-
-    wallet = nav_data.get("wallet") or {}
-    coupon_now = int(wallet.get("coupon_balance") or 0)
     coin_now = float(nav_data.get("money") or 0)
 
     # 2. 查询权益状态
     try:
-        priv = http("GET", PRIVILEGE_URL, cookie=cookie_str)
+        priv = request("GET", PRIVILEGE_URL)
+        if priv.get("code") != 0 or not isinstance(priv.get("data", {}).get("list"), list):
+            raise ValueError("权益接口异常")
     except Exception as exc:
         sys.stderr.write(f"[bili_monthly] privilege query failed: {exc}\n")
         emit_and_exit(None, wake=False)
@@ -191,10 +237,9 @@ def main() -> None:
             claim_results.append((t, "dry-run 跳过"))
             continue
         try:
-            r = http(
+            r = request(
                 "POST",
                 f"{RECEIVE_URL}?type={t}&csrf={urllib.parse.quote(csrf)}",
-                cookie=cookie_str,
             )
             if r.get("code") == 0:
                 claim_results.append((t, "成功"))
@@ -207,23 +252,23 @@ def main() -> None:
     coupon_after = coupon_now
     if not dry:
         try:
-            nav2 = http("GET", NAV_URL, cookie=cookie_str)
-            wallet2 = (nav2.get("data") or {}).get("wallet") or {}
-            coupon_after = int(wallet2.get("coupon_balance") or 0)
+            nav2 = request("GET", NAV_URL)
+            coupon_after = wallet_balance(nav2)
         except Exception:
-            pass
+            emit_and_exit(["无法刷新券余额，跳过充电"], wake=False, code=1)
+            return
 
     # 6. 充电
+    verified = False
     charge_status: str | None = None
     if coupon_after >= 2:
         if dry:
             charge_status = f"dry-run 跳过（可充 {coupon_after} 张）"
         else:
             try:
-                r = http(
+                r = request(
                     "POST",
                     CHARGE_URL,
-                    cookie=cookie_str,
                     form={
                         "bp_num": str(coupon_after),
                         "up_mid": str(up_mid),
@@ -233,7 +278,13 @@ def main() -> None:
                     },
                 )
                 if r.get("code") == 0:
-                    charge_status = f"成功，{coupon_after} 张 → UP {up_mid}"
+                    charge_status = "未能核实充电结果"
+                    if (r.get("data") or {}).get("status") == 4:
+                        after = request("GET", NAV_URL)
+                        verified = (wallet_balance(after) == 0 and nav_data.get("mid")
+                                    and after["data"].get("mid") == nav_data["mid"])
+                        if verified:
+                            charge_status = f"成功，{coupon_after} 张 → UP {up_mid}"
                 else:
                     charge_status = f"失败：{r.get('message') or r.get('code')}"
             except Exception as exc:
@@ -243,7 +294,7 @@ def main() -> None:
     next_human = "未知"
     sched_msg = "未更新"
     try:
-        priv2 = http("GET", PRIVILEGE_URL, cookie=cookie_str)
+        priv2 = request("GET", PRIVILEGE_URL, reporting=True)
         t1_new = next(
             (p for p in (priv2.get("data") or {}).get("list", []) if p.get("type") == 1),
             None,
@@ -261,15 +312,19 @@ def main() -> None:
     except Exception as exc:
         sched_msg = f"查询新周期失败：{type(exc).__name__}: {exc}"
 
+    if verified:
+        notify(cfg, "B站充电成功",
+               f"已给 UP {up_mid} 充电 {coupon_after} B 币，剩余 B 币券 0。下次可领：{next_human}")
+
     # 8. 报告
-    lines = ["📺 BiliBili 月度任务"]
+    lines = ["📺 BiliBili 月度任务", *warnings]
     for t, st in claim_results:
         lines.append(f"- 领取 {TYPE_LABELS.get(t, f'type{t}')}: {st}")
     if charge_status is not None:
         lines.append(f"- 充电 UP {up_mid}: {charge_status}")
     elif claim_results:
         lines.append(f"- 充电: 跳过（B币券 {coupon_after} 张不足 2）")
-    lines.append(f"- 钱包: 硬币 {coin_now:.0f} / B币券 {coupon_after} 张（领前 {coupon_now}）")
+    lines.append(f"- 钱包: 硬币 {coin_now:.0f} / 充电前 B币券 {coupon_after} 张（领前 {coupon_now}）")
     lines.append(f"- 下次可领: {next_human}")
     lines.append(f"- 主调度: {sched_msg}")
 
