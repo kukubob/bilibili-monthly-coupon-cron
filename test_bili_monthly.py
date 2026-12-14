@@ -21,11 +21,13 @@ class Notifications(unittest.TestCase):
               patch.object(app, "http", side_effect=replies) as api,
               patch.object(app, "notify") as push,
               patch("sys.argv", ["test"] + (["--dry-run"] if dry else [])),
-              patch("sys.stdout", new_callable=io.StringIO),
+              patch("sys.stdout", new_callable=io.StringIO) as report,
               patch("sys.stderr", new_callable=io.StringIO),
               self.assertRaises(SystemExit)):
             app.main()
         self.assertEqual(len(replies), api.call_count)
+        if any(isinstance(r, dict) and r.get("code") == -101 for r in replies):
+            self.assertIn("重新登录", report.getvalue())
         return [call.args[1] for call in push.call_args_list]
 
     def test_verified(self):

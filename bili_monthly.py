@@ -171,6 +171,8 @@ def main() -> None:
         emit_and_exit([f"⚠ Cookie 加载失败：{exc}"], wake=False, code=1)
         return
 
+    warnings = []
+
     def request(method, url, *, form=None, reporting=False):
         result = http(method, url, cookie=cookie_str, form=form)
         if result.get("code") == -101 or (
@@ -179,9 +181,10 @@ def main() -> None:
         ):
             if not dry:
                 notify(cfg, "B站 Cookie 已失效", "请重新登录后再运行大会员领券充电脚本。")
+            warnings.append("⚠ BiliBili cookie 已失效，需要重新登录")
             if reporting:
                 return {}
-            emit_and_exit(["⚠ BiliBili cookie 已失效，需要重新登录"], wake=True)
+            emit_and_exit(warnings, wake=True)
         return result
 
     # 1. 校验登录
@@ -314,7 +317,7 @@ def main() -> None:
                f"已给 UP {up_mid} 充电 {coupon_after} B 币，剩余 B 币券 0。下次可领：{next_human}")
 
     # 8. 报告
-    lines = ["📺 BiliBili 月度任务"]
+    lines = ["📺 BiliBili 月度任务", *warnings]
     for t, st in claim_results:
         lines.append(f"- 领取 {TYPE_LABELS.get(t, f'type{t}')}: {st}")
     if charge_status is not None:
