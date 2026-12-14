@@ -171,7 +171,7 @@ def main() -> None:
         emit_and_exit([f"⚠ Cookie 加载失败：{exc}"], wake=False, code=1)
         return
 
-    def request(method, url, *, form=None):
+    def request(method, url, *, form=None, reporting=False):
         result = http(method, url, cookie=cookie_str, form=form)
         if result.get("code") == -101 or (
             url == NAV_URL and result.get("code") == 0
@@ -179,6 +179,8 @@ def main() -> None:
         ):
             if not dry:
                 notify(cfg, "B站 Cookie 已失效", "请重新登录后再运行大会员领券充电脚本。")
+            if reporting:
+                return {}
             emit_and_exit(["⚠ BiliBili cookie 已失效，需要重新登录"], wake=True)
         return result
 
@@ -289,7 +291,7 @@ def main() -> None:
     next_human = "未知"
     sched_msg = "未更新"
     try:
-        priv2 = request("GET", PRIVILEGE_URL)
+        priv2 = request("GET", PRIVILEGE_URL, reporting=True)
         t1_new = next(
             (p for p in (priv2.get("data") or {}).get("list", []) if p.get("type") == 1),
             None,

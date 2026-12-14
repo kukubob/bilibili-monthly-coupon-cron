@@ -33,6 +33,10 @@ class Notifications(unittest.TestCase):
         self.assertEqual(self.run_case([nav(0), claim, {"code": 0}, nav(5), OK, nav(0), EMPTY]),
                          ["B站充电成功"])
 
+    def test_expired_after_verification(self):
+        replies = [nav(5), EMPTY, nav(5), OK, nav(0), {"code": -101}]
+        self.assertEqual(self.run_case(replies), ["B站 Cookie 已失效", "B站充电成功"])
+
     def test_expired(self):
         for prefix in ([], [nav(5)], [nav(5), EMPTY, nav(5)]):
             self.assertEqual(self.run_case(prefix + [{"code": -101}]), ["B站 Cookie 已失效"])
